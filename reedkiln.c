@@ -323,6 +323,36 @@ void reedkiln_log_reset(void) {
   return;
 }
 
+int reedkiln_log_set_buffer(void* buffer, reedkiln_size size) {
+  if (buffer == NULL) {
+    reedkiln_log_buffers[0].data = reedkiln_logbuf_default;
+    reedkiln_log_buffers[1].data =
+      reedkiln_logbuf_default + sizeof(reedkiln_logbuf_default)/2u;
+    Reedkiln_Atomic_Put(&reedkiln_log_buffers[0].pos, 0u);
+    Reedkiln_Atomic_Put(&reedkiln_log_buffers[1].pos, 0u);
+    reedkiln_log_size = sizeof(reedkiln_logbuf_default)/2u;
+    Reedkiln_Atomic_Put(&reedkiln_log_index, 0u);
+    return 0;
+  }
+  if (size < 2u) {
+    return -1;
+  }
+  /* split user buffer into two equal halves for double buffering */{
+    reedkiln_size const half = size / 2u;
+    unsigned char* const bytes = (unsigned char*)buffer;
+    if (half > (reedkiln_size)(UINT_MAX / 2u)) {
+      return -1;
+    }
+    reedkiln_log_buffers[0].data = bytes;
+    reedkiln_log_buffers[1].data = bytes + half;
+    Reedkiln_Atomic_Put(&reedkiln_log_buffers[0].pos, 0u);
+    Reedkiln_Atomic_Put(&reedkiln_log_buffers[1].pos, 0u);
+    reedkiln_log_size = (unsigned int)half;
+    Reedkiln_Atomic_Put(&reedkiln_log_index, 0u);
+    return 0;
+  }
+}
+
 unsigned int reedkiln_log_swap(void) {
   unsigned int const src = Reedkiln_Atomic_Get(&reedkiln_log_index);
   Reedkiln_Atomic_Put(&reedkiln_log_index, src+1);

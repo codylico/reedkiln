@@ -28,6 +28,18 @@ extern "C" {
 
 
 /**
+ * @brief Configure a user-provided static log buffer.
+ * @param buffer pointer to storage split into two internal log buffers,
+ *   or NULL to restore the default 256-byte (2 x 128-byte) buffer
+ * @param size total size of @p buffer in bytes
+ * @return 0 on success, -1 if @p buffer is non-NULL and @p size is less than 2
+ *   or exceeds the supported maximum half size
+ * @note The buffer is split into two equal halves for double buffering;
+ *   each half holds `size / 2` bytes. Call before writing to the log
+ *   (for example before calling `reedkiln_main`).
+ */
+int reedkiln_log_set_buffer(void* buffer, reedkiln_size size);
+/**
  * @brief Write bytes to the log buffer.
  * @param buffer bytes to write
  * @param count number of bytes to write
