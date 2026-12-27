@@ -40,10 +40,20 @@ reedkiln_size reedkiln_log_write(void const* buffer, reedkiln_size count);
  * @return the number of bytes actually written
  * @note When compiled without C99 support, this function uses a shim
  *   that supports a small subset of format specifiers:
- *   `%%`, `%a`, `%La`, `%i`, `%li`, `%zi`,
+ *   `%%`, `%a`, `%La`, `%e`, `%E`, `%Le`, `%LE`, `%i`, `%li`, `%zi`,
  *   `%x`, `%lx`, `%zx`, `%p`, `%s`, `%ls`.
- *   This shim also supports precison for `%s`, and otherwise accounts
- *   for `%*.*i` additional arguments.
+ *   Scientific notation takes a double (also with `l`) or a long double
+ *   with `L`. Precision defaults to 6 fractional digits and is capped at
+ *   127. A negative `.*` selects the default. This conversion requires
+ *   binary floating point and uses the current locale's decimal point.
+ *   The shim follows the rounding mode reported by `FLT_ROUNDS`.
+ *   Nearest and indeterminate modes round ties to even. Values needing
+ *   more than 768 exact decimal digits may use temporary heap storage.
+ *   On IBM double-double systems, a large exponent gap between the two
+ *   components of a `long double` can exceed the conversion buffer.
+ *   In that case, `reedkiln_log_printf` returns zero.
+ *   The shim supports string precision but ignores integer precision,
+ *   flags and field widths. It still consumes arguments for `*`.
  */
 reedkiln_size reedkiln_log_printf(Reedkiln_argPrintf char const* format, ...)
   Reedkiln_attrPrintf(1,2);
