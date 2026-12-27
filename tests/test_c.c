@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: Unlicense */
+#if defined(Reedkiln_UseNoexcept) || defined(Reedkiln_UseExpect)
+#  error "C++ feature definitions should not be set for C targets"
+#endif
+
 #include "../reedkiln.h"
 #include <string.h>
 #include <stdio.h>
