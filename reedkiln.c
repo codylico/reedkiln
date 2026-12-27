@@ -71,6 +71,8 @@ static unsigned int Reedkiln_Atomic_Get(unsigned int const volatile* c) {
 #include <ctype.h>
 #include <limits.h>
 #include <float.h>
+#include <locale.h>
+#include <math.h>
 #include <stdarg.h>
 #include <errno.h>
 
@@ -148,6 +150,11 @@ enum reedkiln_const {
   Reedkiln_DMinExp = (LDBL_MIN_10_EXP - DBL_DIG) * 4,
   /** @note Approximate base-2 maximum long double exponent */
   Reedkiln_DMaxExp = (LDBL_MAX_10_EXP) * 4,
+  /** @note Fractional digits for scientific notation in the shim */
+  Reedkiln_DefaultPrec = 6,
+  Reedkiln_MaxPrec = 127,
+  /** @note Leading digit, radix, fraction, E, sign and exponent */
+  Reedkiln_DtoEMax = 1+MB_LEN_MAX+Reedkiln_MaxPrec+2+Reedkiln_ItoAMax,
   /** @note Bias for length modifier */
   Reedkiln_Bias = 128u
 };
@@ -372,9 +379,9 @@ reedkiln_size reedkiln_log_printf(char const* format, ...) {
     int len;
     va_start(ap, format);
     len = reedkiln_log_vsnprintf(NULL, 0, format, ap);
+    va_end(ap);
     if (len == -1)
       return 0;
-    va_end(ap);
     count = len+1u;
   }
   /* allocate buffer */{
@@ -386,15 +393,24 @@ reedkiln_size reedkiln_log_printf(char const* format, ...) {
     size_t const put_length = (size_t)((reedkiln_log_size - src < count)
        ? reedkiln_log_size - src : count);
     va_list ap;
+    int len;
     va_start(ap, format);
-    (void)reedkiln_log_vsnprintf(ptr->data+src, put_length, format, ap);
+    len = reedkiln_log_vsnprintf(ptr->data+src, put_length, format, ap);
     va_end(ap);
+    if (len < 0 || len+1u != count) {
+      /* The reservation may already have a successor. Clear just our
+       * bytes so neither partial output nor an old message is rendered. */
+      memset(ptr->data+src, 0, put_length);
+      return 0;
+    }
     return (unsigned int)put_length;
   }
 }
 
 struct reedkiln_log_attr reedkiln_log_adjust_type(char const** p) {
-  struct reedkiln_log_attr value = {Reedkiln_Bias};
+  struct reedkiln_log_attr value = {Reedkiln_Bias, 0, 0};
+  int has_precision;
+  int large_precision = 0;
   /* skip over the initial % */
   (*p) += 1;
   /* skip flags */
@@ -406,13 +422,19 @@ struct reedkiln_log_attr reedkiln_log_adjust_type(char const** p) {
     (*p) += 1;
   } else for (; **p >= '0' && **p <= '9'; (*p) += 1)
     value.width = (value.width * 10u + (**p - '0'))&127u;
-  if (**p == '.') {
+  has_precision = (**p == '.');
+  if (has_precision) {
     (*p) += 1;
     if (**p == '*') {
       value.prec = 255;
       (*p) += 1;
-    } else for (; **p >= '0' && **p <= '9'; (*p) += 1)
-      value.prec = (value.prec * 10u + (**p - '0'))&127u;
+    } else for (; **p >= '0' && **p <= '9'; (*p) += 1) {
+      unsigned int const n = value.prec * 10u + (**p - '0');
+      if (n > Reedkiln_MaxPrec)
+        large_precision = 1;
+      /* Preserve the shim's seven-bit string precision. */
+      value.prec = n&127u;
+    }
   }
   /* handle attributes */
   for (; **p; (*p) += 1) {
@@ -427,6 +449,12 @@ struct reedkiln_log_attr reedkiln_log_adjust_type(char const** p) {
       value.value = 10 + Reedkiln_Bias;
     else
       break;
+  }
+  if (**p == 'e' || **p == 'E') {
+    if (!has_precision)
+      value.prec = Reedkiln_DefaultPrec;
+    else if (large_precision)
+      value.prec = Reedkiln_MaxPrec;
   }
   return value;
 }
@@ -559,6 +587,137 @@ unsigned int reedkiln_log_count_revn
   return count;
 }
 
+#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L
+/* The least significant group of four decimal digits comes first. */
+static int reedkiln_log_digit(unsigned short const* groups, int i) {
+  static unsigned int const powers[] = { 1, 10, 100, 1000 };
+  return i < 0 ? 0 : groups[i/4]/powers[i%4]%10;
+}
+
+/* Render a finite magnitude. For binary M * 2^-k the exact digits are
+ * those of M * 5^k with the point shifted k places. Round only once. */
+static int reedkiln_log_dtoe
+  (char* output, long double value, int prec, char letter, int negative)
+{
+  /* Integers need at most ceil(MAX_EXP/3) digits. Including subnormals,
+   * M < 2^MANT_DIG and k <= MANT_DIG - MIN_EXP, so the fractional case
+   * needs at most MANT_DIG + ceil(-0.7 * MIN_EXP) digits (5^10 < 10^7).
+   * Keep binary64 local. Grow only for values outside its digit budget. */
+  enum {
+    LocalGroups = 192, /* enough for every binary64 value */
+    Whole = (LDBL_MAX_EXP+11)/12,
+    Fraction = (10L*LDBL_MANT_DIG - 7L*LDBL_MIN_EXP+39)/40,
+    MaxGroups = Whole > Fraction ? Whole : Fraction
+  };
+  unsigned short local[LocalGroups];
+  unsigned short* groups = local;
+  unsigned char exponent[Reedkiln_ItoAMax];
+  int n = 1, shift = 0, places = 0;
+  int i, top, cut, exp, len;
+  char const* const radix = localeconv()->decimal_point;
+  size_t const radix_len = prec ? strlen(radix) : 0;
+  if (FLT_RADIX != 2 || radix_len > MB_LEN_MAX)
+    return -1;
+
+  /* Normalize to [0.5, 1) using exact powers of two. */
+  if (value != 0.0) {
+    while (value >= 1.0 && shift < LDBL_MAX_EXP) {
+      value *= 0.5;
+      ++shift;
+    }
+    while (value < 0.5 && shift > LDBL_MIN_EXP-LDBL_MANT_DIG) {
+      value *= 2.0;
+      --shift;
+    }
+    if (value < 0.5 || value >= 1.0)
+      return -1;
+  }
+  groups[0] = 0;
+  while (value != 0.0 || shift != 0) {
+    unsigned long factor = 1, carry = 0;
+    /* Accumulate bits in batches. Each multiply-add is strictly less
+     * than 10000 * factor, including its incoming carry. */
+    if (value != 0.0 || shift > 0) {
+      do {
+        int const bit = (int)(value*2.0);
+        carry = carry*2 + bit;
+        value = value*2.0 - bit;
+        factor *= 2;
+        --shift;
+      } while ((value != 0.0 || shift > 0) && factor <= ULONG_MAX/20000);
+    } else {
+      do {
+        factor *= 5;
+        ++places;
+        ++shift;
+      } while (shift < 0 && factor <= ULONG_MAX/50000);
+    }
+    for (i = 0; i < n || carry; ++i) {
+      if (i == n) {
+        if (i == MaxGroups) {
+          if (groups != local)
+            free(groups);
+          return -1;
+        }
+        if (MaxGroups > LocalGroups && i == LocalGroups) {
+          groups = (unsigned short*)malloc(MaxGroups*sizeof(*groups));
+          if (!groups)
+            return -1;
+          memcpy(groups, local, sizeof(local));
+        }
+        groups[n++] = 0;
+      }
+      carry += factor*groups[i];
+      groups[i] = (unsigned short)(carry%10000);
+      carry /= 10000;
+    }
+  }
+  top = n*4-1;
+  while (top > 0 && !reedkiln_log_digit(groups, top))
+    --top;
+  exp = top - places;
+  cut = top - prec;
+  for (i = 0; i <= prec; ++i)
+    output[i] = '0' + reedkiln_log_digit(groups, top-i);
+  if (cut > 0) {
+    int const next = reedkiln_log_digit(groups, cut-1);
+    int const mode = FLT_ROUNDS;
+    int up;
+    /* A five is a tie only if every following digit is zero. */
+    for (i = cut-2; i >= 0 && !reedkiln_log_digit(groups, i); --i)
+      continue;
+    if (mode == 2 || mode == 3)
+      up = (next || i >= 0) && mode == (negative ? 3 : 2);
+    else
+      up = mode != 0 && (next > 5 ||
+        (next == 5 && (i >= 0 || (output[prec]-'0')%2)));
+    if (up) {
+      for (i = prec; i >= 0 && output[i] == '9'; --i)
+        output[i] = '0';
+      if (i >= 0)
+        output[i] += 1;
+      else {
+        output[0] = '1';
+        ++exp;
+      }
+    }
+  }
+  if (groups != local)
+    free(groups);
+  memmove(output+1+radix_len, output+1, prec);
+  memcpy(output+1, radix, radix_len);
+  len = 1 + (int)radix_len + prec;
+  output[len++] = letter;
+  output[len++] = exp < 0 ? '-' : '+';
+  i = reedkiln_log_itoa(exponent, abs(exp));
+  if (i < 2)
+    output[len++] = '0';
+  while (i)
+    output[len++] = exponent[--i];
+  return len;
+}
+#endif
+
 int reedkiln_log_vsnprintf
   (unsigned char* output, size_t sz, char const* format, va_list ap)
 {
@@ -578,7 +737,10 @@ int reedkiln_log_vsnprintf
         (void)va_arg(ap, int);
       if (attr.prec == 255u) {
         int const prec = va_arg(ap, int);
-        precision = (prec > 0 ? prec : 0);
+        if (prec < 0 && (*p == 'e' || *p == 'E'))
+          precision = Reedkiln_DefaultPrec;
+        else
+          precision = (prec > 0 ? prec : 0);
       } else precision = attr.prec;
       switch (*p) {
       case 's':
@@ -699,6 +861,52 @@ int reedkiln_log_vsnprintf
           }
           ilen = reedkiln_log_itoa(ibuffer, value);
           count = reedkiln_log_count_revn(output, sz, count, ilen, ibuffer);
+        } break;
+      case 'e':
+      case 'E':
+        {
+          long double value = type_adjust >= 10
+            ? va_arg(ap, long double) : va_arg(ap, double);
+          int const upper = (*p == 'E');
+          int negative;
+          char dbuffer[Reedkiln_DtoEMax];
+          int dlen;
+          if (value != value) {
+            count = reedkiln_log_count_str(output, sz, count,
+              upper ? "NAN" : "nan");
+            break;
+          }
+#if defined(signbit)
+          negative = signbit(value);
+#elif defined(__GNUC__)
+          negative = __builtin_signbitl(value);
+#elif defined(_MSC_VER)
+          negative = _copysign(1.0, (double)value) < 0;
+#else
+          negative = value < 0;
+          /* Pure C90 fallback for an unpadded binary64 signed zero. */
+          if (value == 0.0 && sizeof(double)*CHAR_BIT == 64
+              && DBL_MANT_DIG == 53) {
+            double const zero = 0.0;
+            double const v = (double)value;
+            negative = memcmp(&v, &zero, sizeof(v)) != 0;
+          }
+#endif
+          if (negative) {
+            count = reedkiln_log_count_strn(output, sz, count, 1, "-");
+            value = -value;
+          }
+          if (value > LDBL_MAX) {
+            count = reedkiln_log_count_str(output, sz, count,
+              upper ? "INF" : "inf");
+            break;
+          }
+          if (precision > Reedkiln_MaxPrec)
+            precision = Reedkiln_MaxPrec;
+          dlen = reedkiln_log_dtoe(dbuffer, value, (int)precision, *p, negative);
+          if (dlen < 0)
+            return -1;
+          count = reedkiln_log_count_strn(output, sz, count, dlen, dbuffer);
         } break;
       case 'a':
       case 'A':

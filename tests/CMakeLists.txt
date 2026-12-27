@@ -53,6 +53,11 @@ if (Reedkiln_BUILD_TESTING AND BUILD_TESTING)
   set_tests_properties("reedkiln::bail"
     PROPERTIES WILL_FAIL TRUE)
 
+  add_executable(reedkiln_test_log_e "test_log_e.c")
+  set_target_properties(reedkiln_test_log_e PROPERTIES
+    C_STANDARD 90 C_EXTENSIONS OFF)
+  add_test(NAME "reedkiln::log_e" COMMAND reedkiln_test_log_e)
+
   add_executable(reedkiln_test_assert "test_assert.c")
   target_link_libraries(reedkiln_test_assert
     PRIVATE reedkiln)
