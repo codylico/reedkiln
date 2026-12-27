@@ -30,6 +30,10 @@ if (Reedkiln_BUILD_TESTING AND BUILD_TESTING)
       )
     add_test(NAME "reedkiln::expect" COMMAND reedkiln_test_expect)
 
+    add_test(NAME "reedkiln::ignore" COMMAND reedkiln_test_expect ignore)
+    set_tests_properties("reedkiln::ignore"
+      PROPERTIES PASS_REGULAR_EXPRESSION "ok [0-9]+ - ignore # SKIP at runtime")
+
     add_executable(reedkiln_test_reset "test_reset.cpp")
     target_link_libraries(reedkiln_test_reset
       PRIVATE reedkiln)
