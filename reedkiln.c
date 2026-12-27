@@ -286,8 +286,16 @@ void reedkiln_srand(unsigned int s) {
 }
 
 unsigned int reedkiln_default_seed(void) {
-  unsigned long int const src = (unsigned long int)time(NULL);
-  return (unsigned int)(src*0x87e5c341);
+  unsigned long int const mul = 0x87e5c341ul;
+#if defined(TIME_UTC)
+  struct timespec now;
+  if (timespec_get(&now, TIME_UTC) == TIME_UTC) {
+    unsigned long int const seconds = (unsigned long int)now.tv_sec;
+    unsigned long int const nanoseconds = (unsigned long int)now.tv_nsec;
+    return (unsigned int)((seconds ^ nanoseconds)*mul);
+  }
+#endif /*TIME_UTC*/
+  return (unsigned int)((unsigned long int)time(NULL)*mul);
 }
 
 void reedkiln_memrand(void* b, reedkiln_size sz) {
