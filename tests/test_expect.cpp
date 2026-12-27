@@ -43,10 +43,12 @@ public:
 int test_expect(void*);
 int test_cancel(void*);
 int test_thrown(void*);
+int test_ignore(void*);
 int test_zeta(void*);
 
 struct reedkiln_entry tests[] = {
   { "expect", test_expect, 0, reedkiln::expect_box<void,
+        reedkiln::cxx_ignore<std::invalid_argument>,
         reedkiln::cxx_accept<std::out_of_range>,
         reedkiln::cxx_accept<std::range_error>
       >::ptr },
@@ -57,6 +59,10 @@ struct reedkiln_entry tests[] = {
   { "thrown", test_thrown, Reedkiln_TODO,
       reedkiln::expect_box<std::string,
         reedkiln::cxx_catch<std::out_of_range>
+      >::ptr },
+  { "ignore", test_ignore, 0, reedkiln::expect_box<void,
+        reedkiln::cxx_ignore<std::out_of_range>,
+        reedkiln::cxx_reject<std::exception>
       >::ptr },
   { "zeta", test_zeta },
   { NULL, NULL }
@@ -90,6 +96,11 @@ int test_thrown(void* p) {
   str += "long text string";
   throw std::out_of_range("throws 1");
   return Reedkiln_OK;
+}
+
+/* The first matching tag wins, even if a later tag would reject. */
+int test_ignore(void*) {
+  throw std::out_of_range("ignore");
 }
 
 /* last test to run */

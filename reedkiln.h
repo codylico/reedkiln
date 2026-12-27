@@ -225,6 +225,14 @@ namespace reedkiln {
     using type = ExceptionType;
   };
   /**
+   * @brief Ignore the exception and skip the test at runtime.
+   * @tparam ExceptionType type of exception to ignore
+   */
+  template <typename ExceptionType>
+  class cxx_ignore {
+    using type = ExceptionType;
+  };
+  /**
    * @brief Reject the exception and report failure-by-throw.
    * @tparam ExceptionType type of exception to reject
    */
@@ -244,7 +252,7 @@ namespace reedkiln {
     static signed char check(std::exception_ptr ep) noexcept {
       static_assert(unsupported<Exception>::value,
           "Wrap your exception type in cxx_catch<t>,"
-          " cxx_accept<t>, or cxx_reject<t>.");
+          " cxx_accept<t>, cxx_ignore<t>, or cxx_reject<t>.");
       reedkiln_bail_out("Unhandled exception type.");
       /* [[unreachable]] */return -1;
     }
@@ -272,6 +280,21 @@ namespace reedkiln {
         std::rethrow_exception(ep);
       } catch (Accepted const&) {
         return Reedkiln_OK;
+      } catch (...) {
+        return -1;
+      }
+      /* [[unreachable]] */return -1;
+    }
+  };
+
+  template <typename Ignored>
+  class cxx_subcatcher< cxx_ignore<Ignored> > {
+  public:
+    static signed char check(std::exception_ptr ep) noexcept {
+      try {
+        std::rethrow_exception(ep);
+      } catch (Ignored const&) {
+        return Reedkiln_IGNORE;
       } catch (...) {
         return -1;
       }
