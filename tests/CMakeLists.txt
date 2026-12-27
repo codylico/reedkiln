@@ -57,5 +57,10 @@ if (Reedkiln_BUILD_TESTING AND BUILD_TESTING)
   target_link_libraries(reedkiln_test_assert
     PRIVATE reedkiln)
   add_test(NAME "reedkiln::assert" COMMAND reedkiln_test_assert)
+
+  add_executable(reedkiln_test_log_buffer "test_log_buffer.c")
+  target_link_libraries(reedkiln_test_log_buffer
+    PRIVATE reedkiln)
+  add_test(NAME "reedkiln::log_buffer" COMMAND reedkiln_test_log_buffer)
 endif (Reedkiln_BUILD_TESTING AND BUILD_TESTING)
 
